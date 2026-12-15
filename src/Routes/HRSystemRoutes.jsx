@@ -1,4 +1,4 @@
-// Routes/HRSystemRoutes.jsx - ОБНОВЛЕННАЯ ВЕРСИЯ
+// Routes/HRSystemRoutes.jsx
 
 import { Route, Routes, Navigate } from "react-router-dom";
 import { HRSystemLayout } from "../layout/HRSystemLayout";
@@ -28,10 +28,28 @@ import ArticleDetail from "../pages/ArticleDetail";
 import MyArticles from "../pages/MyArticles";
 import { Dashboard } from "../pages/Dashboard";
 import CourseCatalog from "../pages/CourseCatalog";
+// ===== АКТИВНОСТЬ ПОЛЬЗОВАТЕЛЕЙ =====
+import { Activity } from "../pages/Activity";
+// ===== УВЕДОМЛЕНИЯ =====
+import { Notifications } from "../pages/Notifications";
+// ===== АУДИТ ИЗМЕНЕНИЙ =====
+import { Audit } from "../pages/Audit";
 
 const PrivateRoute = ({ children }) => {
   const token = localStorage.getItem("token");
   return token ? children : <Navigate to="/login" replace />;
+};
+
+// Страница доступна только Admin / SuperAdmin
+const AdminRoute = ({ children }) => {
+  let roles = [];
+  try {
+    roles = JSON.parse(localStorage.getItem("roles") || "[]");
+  } catch {
+    roles = [];
+  }
+  const isAdmin = roles.includes("Admin") || roles.includes("SuperAdmin");
+  return isAdmin ? children : <Navigate to="/" replace />;
 };
 
 export const HRSystemRoutes = () => {
@@ -82,11 +100,10 @@ export const HRSystemRoutes = () => {
         <Route path="subdepartment" element={<Subdepartment />} />
         <Route path="video-lessons" element={<VideoLesson />} />
         <Route path="documentation" element={<Documentation />} />
-        <Route path="/course-catalog" element ={<CourseCatalog />} />
-        
+        <Route path="course-catalog" element={<CourseCatalog />} />
+
         {/* ===== ОПРОСЫ ===== */}
         <Route path="surveys" element={<SurveyManager />} />
-        {/*  НОВЫЙ МАРШРУТ ДЛЯ РЕЗУЛЬТАТОВ ОПРОСОВ */}
         <Route path="survey-results" element={<SurveyResultsPage />} />
         <Route path="test-history" element={<OneTimeHistoryPage />} />
         <Route
@@ -97,10 +114,61 @@ export const HRSystemRoutes = () => {
           path="test-history/attempt/:attemptId"
           element={<AttemptHistoryPage />}
         />
+
+        {/* ===== НОВОСТИ: читают все, управляют Admin / SuperAdmin ===== */}
         <Route path="article" element={<Articles />} />
         <Route path="article/:id" element={<ArticleDetail />} />
-        <Route path="my-articles" element={<MyArticles />} />
+
+        {/* ===== МОИ СТАТЬИ (только Admin / SuperAdmin) ===== */}
+        <Route
+          path="my-articles"
+          element={
+            <AdminRoute>
+              <MyArticles />
+            </AdminRoute>
+          }
+        />
+        {/* Чтение статьи внутри раздела «Мои статьи» (остаёмся в этом разделе) */}
+        <Route
+          path="my-articles/:id"
+          element={
+            <AdminRoute>
+              <ArticleDetail />
+            </AdminRoute>
+          }
+        />
+
         <Route path="chat" element={<Chat />} />
+
+        {/* ===== АКТИВНОСТЬ ПОЛЬЗОВАТЕЛЕЙ (только админы) ===== */}
+        <Route
+          path="activity"
+          element={
+            <AdminRoute>
+              <Activity />
+            </AdminRoute>
+          }
+        />
+
+        {/* ===== УВЕДОМЛЕНИЯ (только админы) ===== */}
+        <Route
+          path="notifications"
+          element={
+            <AdminRoute>
+              <Notifications />
+            </AdminRoute>
+          }
+        />
+
+        {/* ===== АУДИТ ИЗМЕНЕНИЙ (только админы) ===== */}
+        <Route
+          path="audit"
+          element={
+            <AdminRoute>
+              <Audit />
+            </AdminRoute>
+          }
+        />
       </Route>
 
       {/* PUBLIC EXTRA */}

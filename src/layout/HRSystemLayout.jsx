@@ -6,12 +6,6 @@ import {
   Collapse,
   Typography,
   Badge,
-  Dropdown,
-  List,
-  Avatar,
-  Empty,
-  Spin,
-  Tag,
 } from "antd";
 
 import {
@@ -34,10 +28,12 @@ import {
   LogoutOutlined,
   GlobalOutlined,
   BellOutlined,
-  LoginOutlined,
   BookOutlined,
   HistoryOutlined,
   ReadOutlined,
+  UserOutlined,
+  AuditOutlined,
+  FileSearchOutlined,
 } from "@ant-design/icons";
 
 import { useEffect, useState, useMemo, useCallback } from "react";
@@ -51,6 +47,11 @@ import logo from "../assets/ActivUpdate.png";
 // ==========================================
 import { useUserNotificationStore } from "../store/useUserNotification";
 
+// ==========================================
+// ТРЕКЕР АКТИВНОСТИ (переходы + клики -> POST /api/activity/track)
+// ==========================================
+import useActivityTracker from "../store/useActivityTracker";
+
 const { Sider, Content } = Layout;
 const { Paragraph } = Typography;
 const { Panel } = Collapse;
@@ -63,18 +64,10 @@ export const HRSystemLayout = () => {
   const [faqOpen, setFaqOpen] = useState(false);
 
   // ==========================================
-  // NOTIFICATIONS
+  // ZUSTAND USERS (для счётчика на колокольчике)
   // ==========================================
-  const [notificationOpen, setNotificationOpen] = useState(false);
-
-  // ==========================================
-  // ZUSTAND USERS
-  // ==========================================
-  const {
-    users,
-    loading: usersLoading,
-    fetchUsers,
-  } = useUserNotificationStore();
+  // eslint-disable-next-line no-unused-vars
+  const { users, fetchUsers } = useUserNotificationStore();
 
   const [language, setLanguage] = useState(
     localStorage.getItem("language") || "ru",
@@ -84,13 +77,18 @@ export const HRSystemLayout = () => {
   const location = useLocation();
 
   // ==========================================
+  // ACTIVITY TRACKER
+  // ==========================================
+  useActivityTracker();
+
+  // ==========================================
   // TRANSLATIONS
   // ==========================================
 
   const translations = {
     ru: {
       loading: "Загрузка...",
-      systemTitle: "HR Management System",
+      systemTitle: "Система управления HR",
 
       administration: "Администрирование",
       management: "Управление",
@@ -112,22 +110,15 @@ export const HRSystemLayout = () => {
       news: "Новости",
       myArticles: "Мои статьи",
       chat: "Чат",
+      activity: "Активность",
+      audit: "Аудит",
+      notifications: "Аккаунты",
       courseCatalog: "Каталог курсов",
       logout: "Выйти",
 
       faq: "FAQ",
       faqTitle: "Руководство по базе знаний Банка",
       close: "Закрыть",
-
-      loginNotifications: "Пользователи",
-      noLoginNotifications: "Пользователей нет",
-      courseCatalog: "Каталог курсов",
-      user: "Пользователь",
-      email: "Email",
-      role: "Роль",
-      loginTime: "Время входа",
-
-      newLogin: "Пользователь",
 
       faqQuestions: [
         {
@@ -216,22 +207,15 @@ export const HRSystemLayout = () => {
       news: "Хабарҳо",
       myArticles: "Мақолаҳои ман",
       chat: "Чат",
+      activity: "Фаъолият",
+      audit: "Аудит",
+      notifications: "Аккаунтҳо",
 
       logout: "Баромадан",
       courseCatalog: "Феҳристи курсҳо",
       faq: "FAQ",
       faqTitle: "Роҳнамо оид ба Пойгоҳи донишҳои Бонк",
       close: "Пӯшидан",
-
-      loginNotifications: "Корбарон",
-      noLoginNotifications: "Корбарон нестанд",
-      courseCatalog: "Феҳристи курсҳо",
-      user: "Корбар",
-      email: "Email",
-      role: "Нақш",
-      loginTime: "Вақти воридшавӣ",
-
-      newLogin: "Корбар",
 
       faqQuestions: [
         {
@@ -330,12 +314,27 @@ export const HRSystemLayout = () => {
     const newOpenKeys = [];
 
     if (
-      ["/department", "/position", "/subdepartment", "/employee"].includes(path)
+      [
+        "/department",
+        "/position",
+        "/subdepartment",
+        "/employee",
+        "/activity",
+        "/notifications",
+        "/audit",
+      ].includes(path)
     ) {
       newOpenKeys.push("administration");
     }
 
-    if (["/announcement", "/video-lessons", "/documentation"].includes(path)) {
+    if (
+      [
+        "/announcement",
+        "/video-lessons",
+        "/documentation",
+        "/course-catalog",
+      ].includes(path)
+    ) {
       newOpenKeys.push("announcement");
     }
 
@@ -355,7 +354,7 @@ export const HRSystemLayout = () => {
   }, [location.pathname, initialized]);
 
   // ==========================================
-  // LOAD USERS FOR NOTIFICATIONS
+  // LOAD USERS (для счётчика на колокольчике)
   // ==========================================
 
   const loadUsers = useCallback(async () => {
@@ -368,10 +367,6 @@ export const HRSystemLayout = () => {
     }
   }, [isAdmin, fetchUsers]);
 
-  // ==========================================
-  // LOAD USERS
-  // ==========================================
-
   useEffect(() => {
     if (!initialized || !isAdmin) {
       return;
@@ -379,7 +374,7 @@ export const HRSystemLayout = () => {
 
     loadUsers();
 
-    // Обновляем список пользователей каждые 30 секунд
+    // Обновляем счётчик каждые 30 секунд
     const interval = setInterval(() => {
       loadUsers();
     }, 30000);
@@ -397,6 +392,7 @@ export const HRSystemLayout = () => {
     localStorage.removeItem("token");
     localStorage.removeItem("roles");
     localStorage.removeItem("user");
+    localStorage.removeItem("login");
 
     navigate("/login", { replace: true });
   };
@@ -409,9 +405,11 @@ export const HRSystemLayout = () => {
     setLanguage(lang);
 
     localStorage.setItem("language", lang);
-    // страницы тестов/опросов подписаны на эти события
+    // страницы тестов/опросов/уведомлений подписаны на эти события
     window.dispatchEvent(new CustomEvent("languagechange", { detail: lang }));
-    window.dispatchEvent(new CustomEvent("app-language-change", { detail: lang }));
+    window.dispatchEvent(
+      new CustomEvent("app-language-change", { detail: lang }),
+    );
   };
 
   // ==========================================
@@ -428,6 +426,20 @@ export const HRSystemLayout = () => {
 
   const menuItems = useMemo(() => {
     const items = [];
+
+    // «Новости» — для всех (Basic только читает)
+    const newsItem = {
+      key: "/article",
+      icon: <ReadOutlined />,
+      label: t.news,
+    };
+
+    // «Мои статьи» — только Admin / SuperAdmin
+    const myArticlesItem = {
+      key: "/my-articles",
+      icon: <UserOutlined />,
+      label: t.myArticles,
+    };
 
     // ========================================
     // ADMIN / SUPERADMIN
@@ -464,6 +476,27 @@ export const HRSystemLayout = () => {
               icon: <TeamOutlined />,
               label: t.employees,
             },
+
+            // ===== АКТИВНОСТЬ ПОЛЬЗОВАТЕЛЕЙ (только админы) =====
+            {
+              key: "/activity",
+              icon: <AuditOutlined />,
+              label: t.activity,
+            },
+
+            // ===== УВЕДОМЛЕНИЯ (только админы) =====
+            {
+              key: "/notifications",
+              icon: <BellOutlined />,
+              label: t.notifications,
+            },
+
+            // ===== АУДИТ ИЗМЕНЕНИЙ (только админы) =====
+            {
+              key: "/audit",
+              icon: <FileSearchOutlined />,
+              label: t.audit,
+            },
           ],
         },
 
@@ -485,11 +518,11 @@ export const HRSystemLayout = () => {
               label: t.documentation,
             },
 
-                    {
-          key: "/course-catalog",
-          icon: <ReadOutlined />,
-          label: t.courseCatalog,
-        },
+            {
+              key: "/course-catalog",
+              icon: <ReadOutlined />,
+              label: t.courseCatalog,
+            },
           ],
         },
 
@@ -531,17 +564,8 @@ export const HRSystemLayout = () => {
           ],
         },
 
-        // {
-        //   key: "/article",
-        //   icon: <ReadOutlined />,
-        //   label: t.news,
-        // },
-
-        // {
-        //   key: "/my-articles",
-        //   icon: <UserOutlined />,
-        //   label: t.myArticles,
-        // },
+        newsItem,
+        myArticlesItem,
       );
     }
 
@@ -568,11 +592,12 @@ export const HRSystemLayout = () => {
               icon: <FilePdfOutlined />,
               label: t.documentation,
             },
-{
-  key: "/course-catalog",
-  icon: <BookOutlined />,
-  label: t.courseCatalog,
-},
+
+            {
+              key: "/course-catalog",
+              icon: <BookOutlined />,
+              label: t.courseCatalog,
+            },
           ],
         },
 
@@ -595,6 +620,8 @@ export const HRSystemLayout = () => {
             },
           ],
         },
+
+        newsItem,
       );
     }
 
@@ -610,6 +637,18 @@ export const HRSystemLayout = () => {
 
     return items;
   }, [t, isAdmin, isBasic]);
+
+  // ==========================================
+  // SELECTED MENU KEY
+  // ==========================================
+
+  // /my-articles и /my-articles/5 -> «Мои статьи»
+  // /article и /article/5          -> «Новости»
+  const selectedKey = location.pathname.startsWith("/my-articles")
+    ? "/my-articles"
+    : location.pathname.startsWith("/article")
+      ? "/article"
+      : location.pathname;
 
   // ==========================================
   // MENU OPEN
@@ -628,273 +667,6 @@ export const HRSystemLayout = () => {
       navigate(key);
     }
   };
-
-  // ==========================================
-  // GET USER NAME
-  // ==========================================
-
-  const getUserName = (item) => {
-    const firstName =
-      item?.firstName || item?.FirstName || item?.first_name || "";
-
-    const lastName = item?.lastName || item?.LastName || item?.last_name || "";
-
-    const fullName = item?.fullName || item?.FullName || "";
-
-    const username =
-      item?.userName || item?.username || item?.login || item?.name || "";
-
-    if (firstName || lastName) {
-      return `${firstName} ${lastName}`.trim();
-    }
-
-    if (fullName) {
-      return fullName;
-    }
-
-    return username || "Пользователь";
-  };
-
-  const getUserEmail = (item) => {
-    return item?.email || item?.Email || "Email не указан";
-  };
-
-  // ==========================================
-  // GET USER ROLE
-  // ==========================================
-
-  const getUserRoles = (item) => {
-    if (Array.isArray(item?.roles)) {
-      return item.roles.join(", ");
-    }
-
-    if (Array.isArray(item?.Roles)) {
-      return item.Roles.join(", ");
-    }
-
-    return item?.role || item?.Role || "Basic";
-  };
-
-  // ==========================================
-  // GET LOGIN / CREATED DATE
-  // ==========================================
-
-  const getLoginTime = (item) => {
-    return (
-      item?.loginTime ||
-      item?.loggedInAt ||
-      item?.lastLogin ||
-      item?.lastLoginTime ||
-      item?.createdAt ||
-      item?.created_at ||
-      item?.date ||
-      null
-    );
-  };
-
-  // ==========================================
-  // NOTIFICATION CONTENT
-  // ==========================================
-
-  const notificationContent = (
-    <div
-      style={{
-        width: 430,
-        maxHeight: 520,
-        overflowY: "auto",
-        background: "#fff",
-        borderRadius: 18,
-        boxShadow: "0 20px 60px rgba(0,0,0,0.2)",
-        padding: 12,
-      }}
-    >
-      {/* HEADER */}
-
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          padding: "10px 12px 14px",
-          borderBottom: "1px solid #eeeeee",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 9,
-          }}
-        >
-          <BellOutlined
-            style={{
-              color: "#ef4444",
-              fontSize: 21,
-            }}
-          />
-
-          <span
-            style={{
-              fontSize: 17,
-              fontWeight: 700,
-              color: "#222",
-            }}
-          >
-            {t.loginNotifications}
-          </span>
-        </div>
-
-        {users.length > 0 && (
-          <Badge
-            count={users.length}
-            overflowCount={99}
-            style={{
-              backgroundColor: "#ef4444",
-            }}
-          />
-        )}
-      </div>
-
-      {/* LOADING */}
-
-      {usersLoading && (
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "center",
-            alignItems: "center",
-            padding: 45,
-          }}
-        >
-          <Spin size="large" />
-        </div>
-      )}
-
-      {/* EMPTY */}
-
-      {!usersLoading && users.length === 0 && (
-        <Empty
-          image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description={t.noLoginNotifications}
-          style={{
-            padding: "30px 0",
-          }}
-        />
-      )}
-
-      {/* USERS */}
-
-      {!usersLoading && users.length > 0 && (
-        <List
-          dataSource={users}
-          split
-          renderItem={(item, index) => {
-            const userName = getUserName(item);
-
-            const email = getUserEmail(item);
-
-            const userRoles = getUserRoles(item);
-
-            const loginTime = getLoginTime(item);
-
-            return (
-              <List.Item
-                key={item?.id || item?.Id || index}
-                style={{
-                  padding: "14px 8px",
-                }}
-              >
-                <List.Item.Meta
-                  avatar={
-                    <Avatar
-                      size={44}
-                      style={{
-                        background: "linear-gradient(135deg,#ff416c,#ff4b2b)",
-                      }}
-                      icon={<LoginOutlined />}
-                    />
-                  }
-                  title={
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        gap: 10,
-                      }}
-                    >
-                      <span
-                        style={{
-                          fontWeight: 700,
-                          color: "#222",
-                        }}
-                      >
-                        {userName}
-                      </span>
-
-                      <Tag
-                        color="red"
-                        style={{
-                          margin: 0,
-                          borderRadius: 6,
-                        }}
-                      >
-                        {userRoles}
-                      </Tag>
-                    </div>
-                  }
-                  description={
-                    <div
-                      style={{
-                        marginTop: 6,
-                        lineHeight: 1.7,
-                      }}
-                    >
-                      {/* EMAIL */}
-
-                      <div
-                        style={{
-                          fontSize: 13,
-                          color: "#555",
-                        }}
-                      >
-                        <strong>{t.email}:</strong> {email}
-                      </div>
-
-                      {/* LOGIN TIME */}
-
-                      {loginTime && (
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 5,
-                            fontSize: 12,
-                            color: "#999",
-                            marginTop: 3,
-                          }}
-                        >
-                          <LoginOutlined />
-
-                          <span>{t.loginTime}:</span>
-
-                          <span>
-                            {new Date(loginTime).toLocaleString(
-                              language === "tj" ? "tg-TJ" : "ru-RU",
-                            )}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  }
-                />
-              </List.Item>
-            );
-          }}
-        />
-      )}
-    </div>
-  );
 
   // ==========================================
   // INITIAL LOADING
@@ -975,14 +747,14 @@ export const HRSystemLayout = () => {
                 display: "flex",
                 alignItems: "center",
                 justifyContent: collapsed ? "center" : "space-between",
-                padding: "0 18px",
+                padding: "0 6px",
                 borderBottom: "1px solid rgba(255,255,255,0.1)",
               }}
             >
               {/* у картинки большие прозрачные поля — обрезаем их обёрткой */}
               <div
                 style={{
-                  width: collapsed ? 56 : 140,
+                  width: collapsed ? 56 : 120,
                   height: collapsed ? 56 : 80,
                   overflow: "hidden",
                   display: "flex",
@@ -996,6 +768,7 @@ export const HRSystemLayout = () => {
                   style={{
                     width: collapsed ? 100 : 220,
                     height: "auto",
+                    marginRight: collapsed ? 0 : 30,
                     flexShrink: 0,
                   }}
                   alt="Logo"
@@ -1053,7 +826,7 @@ export const HRSystemLayout = () => {
                 theme="dark"
                 mode="inline"
                 items={menuItems}
-                selectedKeys={[location.pathname]}
+                selectedKeys={[selectedKey]}
                 openKeys={openKeys}
                 onOpenChange={handleOpenChange}
                 onClick={handleMenuClick}
@@ -1167,6 +940,8 @@ export const HRSystemLayout = () => {
                 RU
               </Button>
 
+              {/* TJ */}
+
               <Button
                 danger
                 style={{
@@ -1188,47 +963,36 @@ export const HRSystemLayout = () => {
                 {t.faq}
               </Button>
 
-              {isAdmin && (
-                <Dropdown
-                  open={notificationOpen}
-                  onOpenChange={(open) => {
-                    setNotificationOpen(open);
-
-                    if (open) {
-                      loadUsers();
-                    }
-                  }}
-                  popupRender={() => notificationContent}
-                  trigger={["click"]}
-                  placement="bottomRight"
+              {/* КОЛОКОЛЬЧИК -> страница «Уведомления» */}
+              {/* {isAdmin && (
+                <Badge
+                  count={users.length}
+                  overflowCount={99}
+                  size="small"
+                  offset={[-2, 2]}
                 >
-                  <Badge
-                    count={users.length}
-                    overflowCount={99}
-                    size="small"
-                    offset={[-2, 2]}
-                  >
-                    <Button
-                      danger
-                      shape="circle"
-                      icon={
-                        <BellOutlined
-                          style={{
-                            fontSize: 16,
-                          }}
-                        />
-                      }
-                      style={{
-                        width: 35,
-                        height: 35,
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                      }}
-                    />
-                  </Badge>
-                </Dropdown>
-              )}
+                  <Button
+                    danger
+                    shape="circle"
+                    title={t.notifications}
+                    onClick={() => navigate("/notifications")}
+                    icon={
+                      <BellOutlined
+                        style={{
+                          fontSize: 16,
+                        }}
+                      />
+                    }
+                    style={{
+                      width: 35,
+                      height: 35,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  />
+                </Badge>
+              )} */}
             </div>
           </div>
 

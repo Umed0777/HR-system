@@ -1,5 +1,7 @@
 // pages/SurveyResultsPage.jsx – КРАСНАЯ ТЕМА, БЕЗ РЕЙТИНГА
-import React, { useState, useEffect, useCallback } from "react";
+// + результаты РАЗДЕЛЕНЫ ПО ОПРОСАМ (карточки-выбор сверху)
+// + отдельный экспорт в Excel для КАЖДОЙ строки таблицы
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Card,
@@ -26,7 +28,6 @@ import {
   EyeOutlined,
   UserOutlined,
   FileTextOutlined,
-  TeamOutlined,
   ClockCircleOutlined,
   CheckCircleOutlined,
   WarningOutlined,
@@ -48,6 +49,10 @@ const { Title, Text } = Typography;
 const RED = "#ff4b2b";
 const RED_DARK = "#ff416c";
 const RED_GRADIENT = "linear-gradient(135deg, #ff416c, #ff4b2b)";
+const EXCEL_GREEN = "#217346";
+
+const ALL = "all"; // значение выбора «Все опросы»
+const PAGE_SIZE = 10;
 
 // ============================================================
 // УТИЛИТЫ
@@ -64,8 +69,7 @@ const getNumericType = (type) => {
   return 1;
 };
 
-const isSameId = (a, b) =>
-  a != null && b != null && String(a) === String(b);
+const isSameId = (a, b) => a != null && b != null && String(a) === String(b);
 
 // "САИДМАҲМУД БОБОЕВ" -> "Саидмаҳмуд Бобоев"
 const formatName = (name) =>
@@ -73,6 +77,18 @@ const formatName = (name) =>
     .trim()
     .toLowerCase()
     .replace(/(^|[\s-])(\S)/g, (_, sep, ch) => sep + ch.toUpperCase());
+
+// секунды -> "2 мин 44 с" / "1 ч 05 мин"
+const formatDuration = (seconds) => {
+  const s = Number(seconds);
+  if (!s || Number.isNaN(s) || s < 0) return "—";
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (h > 0) return `${h} ч ${String(m).padStart(2, "0")} мин`;
+  if (m > 0) return `${m} мин ${String(sec).padStart(2, "0")} с`;
+  return `${sec} с`;
+};
 
 // опрос (Quiz) — та же логика, что в SurveyManager
 const isSurvey = (t) => {
@@ -99,16 +115,236 @@ const getManualCorrectAnswer = (q) => {
 const checkManualAnswer = (q, userAnswer) => {
   const correct = getManualCorrectAnswer(q);
   if (!correct) return null;
-  const a = String(userAnswer ?? "").trim().toLowerCase();
+  const a = String(userAnswer ?? "")
+    .trim()
+    .toLowerCase();
   const c = String(correct).trim().toLowerCase();
   if (!a) return false;
   return a === c;
 };
 
 // ============================================================
+// ХЕЛПЕРЫ ДЛЯ EXCEL (общие для общего и построчного экспорта)
+// ============================================================
+const optText = (o, lang) =>
+  lang === "ru" ? o?.textRu || o?.text : o?.textTj || o?.text;
+
+const questionText = (q, lang) =>
+  q
+    ? (lang === "ru" ? q.contentRu || q.content : q.contentTj || q.content) ||
+      "—"
+    : "—";
+
+// статистика по ручным (открытым) вопросам одного результата
+const manualStats = (r) => {
+  let total = 0;
+  let correct = 0;
+  (r.answers || []).forEach((a) => {
+    const q = (r.questions || []).find((x) => isSameId(x.id, a.questionId));
+    if (!q || getNumericType(q.type) !== 2) return;
+    const check = checkManualAnswer(q, a.answer);
+    if (check !== null) {
+      total += 1;
+      if (check) correct += 1;
+    }
+  });
+  return { total, correct };
+};
+
+const percentOf = (r) => {
+  const answered = r.answers?.length || 0;
+  const total = r.totalQuestions || 0;
+  return total > 0 ? Math.round((answered / total) * 100) : 0;
+};
+
+const surveyTitleOf = (r) => r.surveyName || `Опрос ${r.surveyId}`;
+
+// строка "Сводки" для одного результата
+const buildSummaryRow = (r, index) => {
+  const { total: mTotal, correct: mCorrect } = manualStats(r);
+  return {
+    "№": index + 1,
+    Сотрудник: formatName(r.employeeName) || `ID: ${r.employeeId}`,
+    Опрос: surveyTitleOf(r),
+    Отвечено: r.answers?.length || 0,
+    "Всего вопросов": r.totalQuestions || 0,
+    "Процент завершения": `${percentOf(r)}%`,
+    "Правильных (ручных)": mTotal ? `${mCorrect} / ${mTotal}` : "—",
+    Статус: r.isCompleted !== false ? "Завершён" : "Не завершён",
+    "Затраченное время": formatDuration(r.timeSpent),
+    Дата: r.completedAt ? new Date(r.completedAt).toLocaleString() : "—",
+    Попытка: r.attemptCount || 1,
+  };
+};
+
+// строки "Деталей ответов" для одного результата
+const buildDetailRows = (r, lang) => {
+  const empName = formatName(r.employeeName) || `ID: ${r.employeeId}`;
+  const surveyName = surveyTitleOf(r);
+
+  return (r.answers || []).map((a, idx) => {
+    const q = (r.questions || []).find((x) => isSameId(x.id, a.questionId));
+    const nType = q ? getNumericType(q.type) : 1;
+    const typeLabel =
+      nType === 1
+        ? "Тест"
+        : nType === 2
+          ? "Открытый"
+          : nType === 3
+            ? "Рейтинг"
+            : "—";
+
+    let answerText = "";
+    if (nType === 1 && q) {
+      const opt = q.options?.find(
+        (o) => isSameId(o.id, a.answer) || o.text === a.answer,
+      );
+      answerText = optText(opt, lang) || String(a.answer ?? "—");
+    } else if (nType === 3) {
+      answerText = `⭐ ${a.answer}/10`;
+    } else {
+      answerText = String(a.answer ?? "—");
+    }
+
+    let correctness = "—";
+    let standard = "";
+    if (nType === 1 && q) {
+      const opt = q.options?.find(
+        (o) => isSameId(o.id, a.answer) || o.text === a.answer,
+      );
+      correctness = opt?.isCorrect ? "✅ Правильно" : "❌ Неправильно";
+      const correctOpt = q.options?.find((o) => o.isCorrect);
+      standard = correctOpt ? optText(correctOpt, lang) || "" : "";
+    } else if (nType === 2) {
+      const check = checkManualAnswer(q, a.answer);
+      correctness =
+        check === true
+          ? "✅ Правильно"
+          : check === false
+            ? "❌ Неправильно"
+            : "— (нет эталона)";
+      standard = getManualCorrectAnswer(q) || "";
+    } else if (nType === 3) {
+      correctness = `⭐ Оценка ${a.answer}/10`;
+    }
+
+    return {
+      "№": idx + 1,
+      Сотрудник: empName,
+      Опрос: surveyName,
+      Тип: typeLabel,
+      Вопрос: questionText(q, lang),
+      Ответ: answerText,
+      Правильность: correctness,
+      Эталон: standard,
+    };
+  });
+};
+
+const SUMMARY_COLS = [
+  { wch: 5 },
+  { wch: 30 },
+  { wch: 35 },
+  { wch: 10 },
+  { wch: 15 },
+  { wch: 18 },
+  { wch: 20 },
+  { wch: 14 },
+  { wch: 18 },
+  { wch: 22 },
+  { wch: 10 },
+];
+const DETAIL_COLS = [
+  { wch: 5 },
+  { wch: 28 },
+  { wch: 30 },
+  { wch: 12 },
+  { wch: 60 },
+  { wch: 40 },
+  { wch: 22 },
+  { wch: 40 },
+];
+
+// безопасное имя файла
+const safeFileName = (s) =>
+  String(s || "")
+    .replace(/[\\/:*?"<>|]/g, "")
+    .replace(/\s+/g, "_")
+    .slice(0, 60);
+
+// имя листа Excel: до 31 символа, без запрещённых знаков
+const safeSheetName = (s) =>
+  String(s || "Лист")
+    .replace(/[\\/?*[\]:]/g, "")
+    .slice(0, 31) || "Лист";
+
+// ============================================================
+// 0. ВЫБОР ОПРОСА — карточки сверху
+// ============================================================
+const SurveyPicker = ({ groups, totalAll, selected, onSelect, labels }) => {
+  const doneAll = groups.reduce((s, g) => s + g.completed, 0);
+
+  const Card_ = ({ id, name, total, completed, caption }) => {
+    const active = selected === id;
+    const share = total > 0 ? Math.round((completed / total) * 100) : 0;
+    return (
+      <button
+        type="button"
+        className={`sv-card ${active ? "active" : ""}`}
+        onClick={() => onSelect(id)}
+        aria-pressed={active}
+      >
+        <div className="sv-name" title={name}>
+          {name}
+        </div>
+        <div className="sv-meta">
+          <span className="sv-count">{total}</span>
+          <span>{labels.sessions}</span>
+          <span className="sv-sep">·</span>
+          <span>
+            {completed} {labels.done}
+          </span>
+        </div>
+        {caption && <div className="sv-caption">{caption}</div>}
+        <div className="sv-bar">
+          <i style={{ width: `${share}%` }} />
+        </div>
+      </button>
+    );
+  };
+
+  return (
+    <div className="sv-row" role="tablist" aria-label={labels.surveys}>
+      <Card_
+        id={ALL}
+        name={labels.all}
+        total={totalAll}
+        completed={doneAll}
+        caption={`${groups.length} ${labels.surveysCount}`}
+      />
+      {groups.map((g) => (
+        <Card_
+          key={g.id}
+          id={g.id}
+          name={g.name}
+          total={g.total}
+          completed={g.completed}
+        />
+      ))}
+    </div>
+  );
+};
+
+// ============================================================
 // 1. МОДАЛЬНОЕ ОКНО ДЕТАЛЕЙ ОТВЕТОВ
 // ============================================================
-const SurveyResultDetailModal = ({ visible, result, onClose, lang }) => {
+const SurveyResultDetailModal = ({
+  visible,
+  result,
+  onClose,
+  lang,
+  onExport,
+}) => {
   const t = {
     ru: {
       surveyResults: "Детали ответов",
@@ -129,6 +365,7 @@ const SurveyResultDetailModal = ({ visible, result, onClose, lang }) => {
       yourAnswer: "Ваш ответ",
       standardAnswer: "Эталон",
       completed: "Завершено",
+      exportRow: "Скачать Excel",
     },
     tj: {
       surveyResults: "Тафсилоти ҷавобҳо",
@@ -149,6 +386,7 @@ const SurveyResultDetailModal = ({ visible, result, onClose, lang }) => {
       yourAnswer: "Ҷавоби шумо",
       standardAnswer: "Ҷавоби дуруст",
       completed: "Анҷомёфта",
+      exportRow: "Зеркашии Excel",
     },
   };
 
@@ -166,9 +404,7 @@ const SurveyResultDetailModal = ({ visible, result, onClose, lang }) => {
   const getQuestionText = (questionId) => {
     const q = findQuestion(questionId);
     if (!q) return "—";
-    return lang === "ru"
-      ? q.contentRu || q.content
-      : q.contentTj || q.content;
+    return lang === "ru" ? q.contentRu || q.content : q.contentTj || q.content;
   };
 
   const getAnswerText = (answer) => {
@@ -178,7 +414,7 @@ const SurveyResultDetailModal = ({ visible, result, onClose, lang }) => {
     const nType = getNumericType(q.type);
     if (nType === 1) {
       const option = q.options?.find(
-        (o) => isSameId(o.id, answer.answer) || o.text === answer.answer
+        (o) => isSameId(o.id, answer.answer) || o.text === answer.answer,
       );
       if (lang === "ru") {
         return option?.textRu || option?.text || String(answer.answer);
@@ -206,6 +442,21 @@ const SurveyResultDetailModal = ({ visible, result, onClose, lang }) => {
       open={visible}
       onCancel={onClose}
       footer={[
+        <Button
+          key="excel"
+          icon={<FileExcelOutlined />}
+          onClick={() => onExport && onExport(result)}
+          style={{
+            color: "#fff",
+            background: EXCEL_GREEN,
+            borderColor: EXCEL_GREEN,
+            borderRadius: 12,
+            height: 44,
+            fontWeight: 600,
+          }}
+        >
+          {t[lang].exportRow}
+        </Button>,
         <Button
           key="close"
           type="primary"
@@ -241,7 +492,12 @@ const SurveyResultDetailModal = ({ visible, result, onClose, lang }) => {
           format={(percent) => (
             <div>
               <div
-                style={{ fontSize: 30, fontWeight: "bold", lineHeight: 1, color: RED }}
+                style={{
+                  fontSize: 30,
+                  fontWeight: "bold",
+                  lineHeight: 1,
+                  color: RED,
+                }}
               >
                 {percent}%
               </div>
@@ -289,9 +545,7 @@ const SurveyResultDetailModal = ({ visible, result, onClose, lang }) => {
               }}
             >
               <Text type="secondary">{t[lang].surveyName}:</Text>
-              <Text strong>
-                {result.surveyName || `Опрос ${result.surveyId}`}
-              </Text>
+              <Text strong>{surveyTitleOf(result)}</Text>
             </div>
           </Col>
         </Row>
@@ -312,9 +566,7 @@ const SurveyResultDetailModal = ({ visible, result, onClose, lang }) => {
             <div style={{ fontSize: 12, color: "#8c8c8c" }}>
               {t[lang].answeredQuestions}
             </div>
-            <div
-              style={{ fontSize: 24, fontWeight: "bold", color: RED }}
-            >
+            <div style={{ fontSize: 24, fontWeight: "bold", color: RED }}>
               {answeredCount}
             </div>
           </div>
@@ -333,16 +585,14 @@ const SurveyResultDetailModal = ({ visible, result, onClose, lang }) => {
             <div style={{ fontSize: 12, color: "#8c8c8c" }}>
               {t[lang].totalQuestions}
             </div>
-            <div
-              style={{ fontSize: 24, fontWeight: "bold", color: "#52c41a" }}
-            >
+            <div style={{ fontSize: 24, fontWeight: "bold", color: "#52c41a" }}>
               {totalQuestions}
             </div>
           </div>
         </Col>
       </Row>
 
-      {result.timeSpent && (
+      {result.timeSpent ? (
         <div
           style={{
             marginTop: 16,
@@ -355,10 +605,10 @@ const SurveyResultDetailModal = ({ visible, result, onClose, lang }) => {
         >
           <Text type="secondary">
             <ClockCircleOutlined style={{ marginRight: 8 }} />
-            {t[lang].timeSpent}: {result.timeSpent}
+            {t[lang].timeSpent}: {formatDuration(result.timeSpent)}
           </Text>
         </div>
-      )}
+      ) : null}
 
       {result.answers && result.answers.length > 0 && (
         <div style={{ marginTop: 20 }}>
@@ -384,8 +634,8 @@ const SurveyResultDetailModal = ({ visible, result, onClose, lang }) => {
                         ? isCorrect === true
                           ? "#f6ffed"
                           : isCorrect === false
-                          ? "#fff1f0"
-                          : "#fafafa"
+                            ? "#fff1f0"
+                            : "#fafafa"
                         : "#fafafa",
                     borderRadius: 8,
                     border:
@@ -393,13 +643,17 @@ const SurveyResultDetailModal = ({ visible, result, onClose, lang }) => {
                         ? isCorrect === true
                           ? "1px solid #b7eb8f"
                           : isCorrect === false
-                          ? "1px solid #ffccc7"
-                          : "1px solid #f0f0f0"
+                            ? "1px solid #ffccc7"
+                            : "1px solid #f0f0f0"
                         : "1px solid #f0f0f0",
                   }}
                 >
                   <div
-                    style={{ display: "flex", alignItems: "flex-start", gap: 8 }}
+                    style={{
+                      display: "flex",
+                      alignItems: "flex-start",
+                      gap: 8,
+                    }}
                   >
                     <Tag
                       color="red"
@@ -519,27 +773,30 @@ export const SurveyResultsPage = () => {
   const [loading, setLoading] = useState(false);
   const [selectedResult, setSelectedResult] = useState(null);
   const [detailModalVisible, setDetailModalVisible] = useState(false);
+  const [selectedSurvey, setSelectedSurvey] = useState(ALL); // выбранный опрос
+  const [page, setPage] = useState(1);
 
   const fetchSessions = useTestSessionStore((s) => s.fetchSessions);
   const fetchTests = useTestStore((s) => s.fetchTests);
   const fetchEmployee = useEmployeeStore((s) => s.fetchEmployee);
- // язык берётся из общего меню (HRSystemLayout)
- const [lang, setLang] = useState(
-  () => localStorage.getItem("language") || "ru"
-);
-useEffect(() => {
-  const syncLang = () => {
-    setLang(localStorage.getItem("language") || "ru");
-  };
-  window.addEventListener("app-language-change", syncLang);
-  window.addEventListener("storage", syncLang);
-  window.addEventListener("focus", syncLang);
-  return () => {
-    window.removeEventListener("app-language-change", syncLang);
-    window.removeEventListener("storage", syncLang);
-    window.removeEventListener("focus", syncLang);
-  };
-}, []);
+
+  // язык берётся из общего меню (HRSystemLayout)
+  const [lang, setLang] = useState(
+    () => localStorage.getItem("language") || "ru",
+  );
+  useEffect(() => {
+    const syncLang = () => {
+      setLang(localStorage.getItem("language") || "ru");
+    };
+    window.addEventListener("app-language-change", syncLang);
+    window.addEventListener("storage", syncLang);
+    window.addEventListener("focus", syncLang);
+    return () => {
+      window.removeEventListener("app-language-change", syncLang);
+      window.removeEventListener("storage", syncLang);
+      window.removeEventListener("focus", syncLang);
+    };
+  }, []);
 
   const t = {
     ru: {
@@ -554,7 +811,10 @@ useEffect(() => {
       notCompleted: "Не завершен",
       close: "Закрыть",
       noResults: "Нет результатов опросов",
+      noResultsSurvey: "По этому опросу пока нет результатов",
       exportExcel: "Экспорт в Excel",
+      exportRow: "Excel",
+      exportRowTip: "Скачать Excel только по этой строке",
       details: "Детали",
       participants: "Участников",
       avgCompletion: "Средний процент",
@@ -567,6 +827,14 @@ useEffect(() => {
       maxAttemptsReached: "Максимум попыток достигнут",
       totalSessions: "Всего сессий",
       inProgress: "В процессе",
+      actions: "Действия",
+      date: "Дата",
+      allSurveys: "Все опросы",
+      sessionsWord: "сессий",
+      doneWord: "завершено",
+      surveysCount: "опросов",
+      surveysLabel: "Опросы",
+      bySurveySheet: "По опросам",
     },
     tj: {
       title: "Натиҷаҳои пурсишҳо",
@@ -580,7 +848,10 @@ useEffect(() => {
       notCompleted: "Анҷом наёфта",
       close: "Пӯшидан",
       noResults: "Натиҷаҳои пурсишҳо нестанд",
+      noResultsSurvey: "Барои ин пурсиш ҳоло натиҷа нест",
       exportExcel: "Содирот ба Excel",
+      exportRow: "Excel",
+      exportRowTip: "Зеркашии Excel танҳо барои ин сатр",
       details: "Тафсилот",
       participants: "Иштирокчиён",
       avgCompletion: "Фоизи миёна",
@@ -593,6 +864,14 @@ useEffect(() => {
       maxAttemptsReached: "Ҳадди аксари кӯшишҳо расидааст",
       totalSessions: "Ҳамагӣ сессияҳо",
       inProgress: "Дар ҷараён",
+      actions: "Амалҳо",
+      date: "Сана",
+      allSurveys: "Ҳамаи пурсишҳо",
+      sessionsWord: "сессия",
+      doneWord: "анҷом ёфт",
+      surveysCount: "пурсиш",
+      surveysLabel: "Пурсишҳо",
+      bySurveySheet: "Аз рӯи пурсишҳо",
     },
   };
 
@@ -668,204 +947,182 @@ useEffect(() => {
   }, [loadResults]);
 
   // ============================================================
-  // ЭКСПОРТ В EXCEL
+  // РАЗДЕЛЕНИЕ ПО ОПРОСАМ
+  // ============================================================
+  const surveyGroups = useMemo(() => {
+    const map = new Map();
+    results.forEach((r) => {
+      const key = String(r.surveyId);
+      if (!map.has(key)) {
+        map.set(key, {
+          id: key,
+          name: surveyTitleOf(r),
+          total: 0,
+          completed: 0,
+          sumPercent: 0,
+        });
+      }
+      const g = map.get(key);
+      g.total += 1;
+      if (r.isCompleted !== false) g.completed += 1;
+      g.sumPercent += percentOf(r);
+    });
+    return [...map.values()]
+      .map((g) => ({
+        ...g,
+        avg: g.total ? Math.round(g.sumPercent / g.total) : 0,
+      }))
+      .sort((a, b) => b.total - a.total);
+  }, [results]);
+
+  // если выбранный опрос пропал после перезагрузки — показываем все
+  const activeSurvey = surveyGroups.some((g) => g.id === selectedSurvey)
+    ? selectedSurvey
+    : ALL;
+  const activeGroup = surveyGroups.find((g) => g.id === activeSurvey) || null;
+
+  // результаты выбранного опроса (или все)
+  const visibleResults = useMemo(
+    () =>
+      activeSurvey === ALL
+        ? results
+        : results.filter((r) => String(r.surveyId) === activeSurvey),
+    [results, activeSurvey],
+  );
+
+  // при смене опроса возвращаемся на первую страницу
+  useEffect(() => {
+    setPage(1);
+  }, [activeSurvey]);
+
+  // ============================================================
+  // ЭКСПОРТ В EXCEL — результаты выбранного опроса (или все)
   // ============================================================
   const exportToExcel = () => {
     try {
       const wb = XLSX.utils.book_new();
+      const rows = visibleResults;
 
       // Лист 1 — Сводка
-      const summaryRows = results.map((r, index) => {
-        const answered = r.answers?.length || 0;
-        const total = r.totalQuestions || 0;
-        const percent = total > 0 ? Math.round((answered / total) * 100) : 0;
-
-        let manualTotal = 0;
-        let manualCorrect = 0;
-        (r.answers || []).forEach((a) => {
-          const q = (r.questions || []).find((x) =>
-            isSameId(x.id, a.questionId)
-          );
-          if (!q) return;
-          const nType = getNumericType(q.type);
-          if (nType !== 2) return;
-          const check = checkManualAnswer(q, a.answer);
-          if (check !== null) {
-            manualTotal += 1;
-            if (check) manualCorrect += 1;
-          }
-        });
-
-        return {
-          "№": index + 1,
-          "Сотрудник": r.employeeName || `ID: ${r.employeeId}`,
-          "Опрос": r.surveyName || `Опрос ${r.surveyId}`,
-          "Отвечено": answered,
-          "Всего вопросов": total,
-          "Процент завершения": `${percent}%`,
-          "Правильных (ручных)": manualTotal
-            ? `${manualCorrect} / ${manualTotal}`
-            : "—",
-          "Статус": r.isCompleted !== false ? "Завершён" : "Не завершён",
-          "Затраченное время": r.timeSpent || "—",
-          "Дата": r.completedAt
-            ? new Date(r.completedAt).toLocaleString()
-            : "—",
-          "Попытка": r.attemptCount || 1,
-        };
-      });
-
-      const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
-      wsSummary["!cols"] = [
-        { wch: 5 }, { wch: 30 }, { wch: 35 }, { wch: 10 }, { wch: 15 },
-        { wch: 18 }, { wch: 20 }, { wch: 14 }, { wch: 18 }, { wch: 22 },
-        { wch: 10 },
-      ];
+      const wsSummary = XLSX.utils.json_to_sheet(
+        rows.map((r, i) => buildSummaryRow(r, i)),
+      );
+      wsSummary["!cols"] = SUMMARY_COLS;
       XLSX.utils.book_append_sheet(wb, wsSummary, "Сводка");
 
       // Лист 2 — Статистика
-      const totalParticipants = results.length;
-      const avgCompletion =
+      const totalParticipants = rows.length;
+      const avg =
         totalParticipants > 0
           ? Math.round(
-              results.reduce((sum, r) => {
-                const answered = r.answers?.length || 0;
-                const total = r.totalQuestions || 0;
-                return sum + (total > 0 ? (answered / total) * 100 : 0);
-              }, 0) / totalParticipants
+              rows.reduce((sum, r) => sum + percentOf(r), 0) /
+                totalParticipants,
             )
           : 0;
 
       let totalManual = 0;
       let totalManualCorrect = 0;
-      results.forEach((r) => {
-        (r.answers || []).forEach((a) => {
-          const q = (r.questions || []).find((x) =>
-            isSameId(x.id, a.questionId)
-          );
-          if (!q) return;
-          const nType = getNumericType(q.type);
-          if (nType !== 2) return;
-          const check = checkManualAnswer(q, a.answer);
-          if (check !== null) {
-            totalManual += 1;
-            if (check) totalManualCorrect += 1;
-          }
-        });
+      rows.forEach((r) => {
+        const { total, correct } = manualStats(r);
+        totalManual += total;
+        totalManualCorrect += correct;
       });
 
       const statsRows = [
-        { Показатель: "Всего результатов", Значение: results.length },
+        {
+          Показатель: "Опрос",
+          Значение: activeGroup ? activeGroup.name : "Все опросы",
+        },
+        { Показатель: "Всего результатов", Значение: rows.length },
         { Показатель: "Участников", Значение: totalParticipants },
-        { Показатель: "Средний % завершения", Значение: `${avgCompletion}%` },
+        { Показатель: "Средний % завершения", Значение: `${avg}%` },
         {
           Показатель: "Правильных (ручных)",
           Значение: `${totalManualCorrect} / ${totalManual}`,
         },
-        {
-          Показатель: "Дата экспорта",
-          Значение: new Date().toLocaleString(),
-        },
+        { Показатель: "Дата экспорта", Значение: new Date().toLocaleString() },
       ];
       const wsStats = XLSX.utils.json_to_sheet(statsRows);
-      wsStats["!cols"] = [{ wch: 28 }, { wch: 30 }];
+      wsStats["!cols"] = [{ wch: 28 }, { wch: 40 }];
       XLSX.utils.book_append_sheet(wb, wsStats, "Статистика");
 
-      // Лист 3 — Детали ответов
-      const detailRows = [];
-      results.forEach((r) => {
-        const empName = r.employeeName || `ID: ${r.employeeId}`;
-        const surveyName = r.surveyName || `Опрос ${r.surveyId}`;
-        (r.answers || []).forEach((a, idx) => {
-          const q = (r.questions || []).find((x) =>
-            isSameId(x.id, a.questionId)
-          );
-          const nType = q ? getNumericType(q.type) : 1;
-          const typeLabel =
-            nType === 1
-              ? "Тест"
-              : nType === 2
-              ? "Открытый"
-              : nType === 3
-              ? "Рейтинг"
-              : "—";
+      // Лист "По опросам" — только когда выгружаем все опросы сразу
+      if (activeSurvey === ALL && surveyGroups.length > 1) {
+        const wsBySurvey = XLSX.utils.json_to_sheet(
+          surveyGroups.map((g) => ({
+            Опрос: g.name,
+            Сессий: g.total,
+            Завершено: g.completed,
+            "В процессе": g.total - g.completed,
+            "Средний %": `${g.avg}%`,
+          })),
+        );
+        wsBySurvey["!cols"] = [
+          { wch: 40 },
+          { wch: 10 },
+          { wch: 12 },
+          { wch: 12 },
+          { wch: 12 },
+        ];
+        XLSX.utils.book_append_sheet(
+          wb,
+          wsBySurvey,
+          safeSheetName(t[lang].bySurveySheet),
+        );
+      }
 
-          const qText = q
-            ? lang === "ru"
-              ? q.contentRu || q.content || "—"
-              : q.contentTj || q.content || "—"
-            : "—";
-
-          let answerText = "";
-          if (nType === 1 && q) {
-            const opt = q.options?.find(
-              (o) => isSameId(o.id, a.answer) || o.text === a.answer
-            );
-            answerText =
-              (lang === "ru"
-                ? opt?.textRu || opt?.text
-                : opt?.textTj || opt?.text) || String(a.answer ?? "—");
-          } else if (nType === 3) {
-            answerText = `⭐ ${a.answer}/10`;
-          } else {
-            answerText = String(a.answer ?? "—");
-          }
-
-          let correctness = "—";
-          let standard = "";
-          if (nType === 1 && q) {
-            const opt = q.options?.find(
-              (o) => isSameId(o.id, a.answer) || o.text === a.answer
-            );
-            correctness = opt?.isCorrect
-              ? "✅ Правильно"
-              : "❌ Неправильно";
-            const correctOpt = q.options?.find((o) => o.isCorrect);
-            standard = correctOpt
-              ? lang === "ru"
-                ? correctOpt.textRu || correctOpt.text
-                : correctOpt.textTj || correctOpt.text
-              : "";
-          } else if (nType === 2) {
-            const check = checkManualAnswer(q, a.answer);
-            correctness =
-              check === true
-                ? "✅ Правильно"
-                : check === false
-                ? "❌ Неправильно"
-                : "— (нет эталона)";
-            standard = getManualCorrectAnswer(q) || "";
-          } else if (nType === 3) {
-            correctness = `⭐ Оценка ${a.answer}/10`;
-          }
-
-          detailRows.push({
-            "№": idx + 1,
-            "Сотрудник": empName,
-            "Опрос": surveyName,
-            "Тип": typeLabel,
-            "Вопрос": qText,
-            "Ответ": answerText,
-            "Правильность": correctness,
-            "Эталон": standard,
-          });
-        });
-      });
-
+      // Лист — Детали ответов
+      const detailRows = rows.flatMap((r) => buildDetailRows(r, lang));
       const wsDetail = XLSX.utils.json_to_sheet(detailRows);
-      wsDetail["!cols"] = [
-        { wch: 5 }, { wch: 28 }, { wch: 30 }, { wch: 12 },
-        { wch: 60 }, { wch: 40 }, { wch: 22 }, { wch: 40 },
-      ];
+      wsDetail["!cols"] = DETAIL_COLS;
       XLSX.utils.book_append_sheet(wb, wsDetail, "Детали ответов");
 
+      const namePart = activeGroup ? `_${safeFileName(activeGroup.name)}` : "";
       XLSX.writeFile(
         wb,
-        `survey_results_${new Date().toISOString().split("T")[0]}.xlsx`
+        `survey_results${namePart}_${new Date().toISOString().split("T")[0]}.xlsx`,
       );
       message.success(t[lang].exportSuccess);
     } catch (error) {
       console.error("Export error:", error);
+      message.error("Ошибка при экспорте");
+    }
+  };
+
+  // ============================================================
+  // ЭКСПОРТ В EXCEL — ОДНА СТРОКА (отдельный результат)
+  // ============================================================
+  const exportRowToExcel = (record) => {
+    try {
+      const wb = XLSX.utils.book_new();
+
+      // Лист 1 — Сводка по этому результату
+      const wsSummary = XLSX.utils.json_to_sheet([buildSummaryRow(record, 0)]);
+      wsSummary["!cols"] = SUMMARY_COLS;
+      XLSX.utils.book_append_sheet(wb, wsSummary, "Сводка");
+
+      // Лист 2 — Все ответы этого сотрудника
+      const detailRows = buildDetailRows(record, lang);
+      const wsDetail = XLSX.utils.json_to_sheet(
+        detailRows.length > 0
+          ? detailRows
+          : [{ Сообщение: "Нет ответов в этой сессии" }],
+      );
+      wsDetail["!cols"] = DETAIL_COLS;
+      XLSX.utils.book_append_sheet(wb, wsDetail, "Детали ответов");
+
+      const fileName = [
+        "survey",
+        safeFileName(formatName(record.employeeName) || record.employeeId),
+        safeFileName(record.surveyName || `survey${record.surveyId}`),
+        `attempt${record.attemptCount || 1}`,
+        new Date().toISOString().split("T")[0],
+      ].join("_");
+
+      XLSX.writeFile(wb, `${fileName}.xlsx`);
+      message.success(t[lang].exportSuccess);
+    } catch (error) {
+      console.error("Row export error:", error);
       message.error("Ошибка при экспорте");
     }
   };
@@ -893,7 +1150,7 @@ useEffect(() => {
           JSON.stringify({
             surveyId: record.surveyId,
             employeeId: record.employeeId,
-          })
+          }),
         );
         message.success(t[lang].retakeSuccess);
         navigate("/surveys");
@@ -901,25 +1158,23 @@ useEffect(() => {
     });
   };
 
-  const totalParticipants = results.length;
-  const totalCompleted = results.filter(
-    (r) => r.isCompleted !== false
+  // Статистика — по выбранному опросу
+  const totalSessions = visibleResults.length;
+  const totalCompleted = visibleResults.filter(
+    (r) => r.isCompleted !== false,
   ).length;
-  const totalInProgress = results.filter(
-    (r) => r.isCompleted === false
+  const totalInProgress = visibleResults.filter(
+    (r) => r.isCompleted === false,
   ).length;
   const avgCompletion =
-    totalParticipants > 0
+    totalSessions > 0
       ? Math.round(
-          results.reduce((sum, r) => {
-            const answered = r.answers?.length || 0;
-            const total = r.totalQuestions || 0;
-            return sum + (total > 0 ? (answered / total) * 100 : 0);
-          }, 0) / totalParticipants
+          visibleResults.reduce((sum, r) => sum + percentOf(r), 0) /
+            totalSessions,
         )
       : 0;
 
-  // Колонки
+  // Колонки (колонка «Опрос» скрыта, когда выбран один опрос — она везде одинаковая)
   const columns = [
     {
       title: "ID",
@@ -927,7 +1182,7 @@ useEffect(() => {
       width: 60,
       render: (_, __, index) => (
         <Tag color="red" style={{ borderRadius: 20 }}>
-          {index + 1}
+          {(page - 1) * PAGE_SIZE + index + 1}
         </Tag>
       ),
     },
@@ -948,23 +1203,31 @@ useEffect(() => {
         </div>
       ),
     },
-    {
-      title: t[lang].surveyName,
-      key: "survey",
-      render: (_, record) => (
-        <Tag color="red" style={{ borderRadius: 20 }}>
-          {record.surveyName || `Опрос ${record.surveyId}`}
-        </Tag>
-      ),
-    },
+    ...(activeSurvey === ALL
+      ? [
+          {
+            title: t[lang].surveyName,
+            key: "survey",
+            width: 320,
+            render: (_, record) => (
+              <Tag
+                color="red"
+                style={{ borderRadius: 20, cursor: "pointer" }}
+                onClick={() => setSelectedSurvey(String(record.surveyId))}
+              >
+                {surveyTitleOf(record)}
+              </Tag>
+            ),
+          },
+        ]
+      : []),
     {
       title: t[lang].answeredQuestions,
       key: "progress",
       render: (_, record) => {
         const answered = record.answers?.length || 0;
         const total = record.totalQuestions || 0;
-        const percent =
-          total > 0 ? Math.round((answered / total) * 100) : 0;
+        const percent = total > 0 ? Math.round((answered / total) * 100) : 0;
         return (
           <div style={{ minWidth: 120 }}>
             <Progress
@@ -994,10 +1257,10 @@ useEffect(() => {
     {
       title: t[lang].timeSpent,
       dataIndex: "timeSpent",
-      render: (time) => time || "—",
+      render: (time) => formatDuration(time),
     },
     {
-      title: "Дата",
+      title: t[lang].date,
       dataIndex: "completedAt",
       render: (date) => (date ? new Date(date).toLocaleString() : "—"),
     },
@@ -1011,8 +1274,9 @@ useEffect(() => {
       ),
     },
     {
-      title: t[lang].details,
+      title: t[lang].actions,
       key: "actions",
+      width: 340,
       render: (_, record) => {
         const attemptCount = record.attemptCount || 1;
         const canRetake = attemptCount < 2;
@@ -1030,6 +1294,24 @@ useEffect(() => {
             >
               {t[lang].details}
             </Button>
+
+            {/* ОТДЕЛЬНЫЙ ЭКСПОРТ ЭТОЙ СТРОКИ */}
+            <Tooltip title={t[lang].exportRowTip}>
+              <Button
+                size="small"
+                icon={<FileExcelOutlined />}
+                onClick={() => exportRowToExcel(record)}
+                style={{
+                  color: "#fff",
+                  background: EXCEL_GREEN,
+                  borderColor: EXCEL_GREEN,
+                  borderRadius: 8,
+                }}
+              >
+                {t[lang].exportRow}
+              </Button>
+            </Tooltip>
+
             <Button
               size="small"
               icon={<RedoOutlined />}
@@ -1072,6 +1354,35 @@ useEffect(() => {
         .red-pagination .ant-pagination-item:hover a {
           color: ${RED} !important;
         }
+
+        /* ---------- Выбор опроса ---------- */
+        .sv-row { display: flex; gap: 12px; overflow-x: auto; padding: 4px 2px 14px; scrollbar-width: thin; scrollbar-color: ${RED} #ffe3de; }
+        .sv-row::-webkit-scrollbar { height: 8px; }
+        .sv-row::-webkit-scrollbar-track { background: #ffe9e5; border-radius: 8px; }
+        .sv-row::-webkit-scrollbar-thumb { background: ${RED}; border-radius: 8px; }
+        .sv-card {
+          flex: 0 0 auto; width: 250px; text-align: left; cursor: pointer; padding: 14px 16px 12px;
+          border-radius: 16px; border: 1px solid #f0f0f0; background: #fff;
+          box-shadow: 0 4px 12px rgba(0,0,0,.05);
+          transition: transform .15s, box-shadow .15s, border-color .15s, background .15s;
+          font-family: inherit;
+        }
+        .sv-card:hover { transform: translateY(-2px); border-color: #ffb3a8; box-shadow: 0 8px 18px -8px rgba(255,75,43,.35); }
+        .sv-card:focus-visible { outline: 3px solid rgba(255,75,43,.35); outline-offset: 2px; }
+        .sv-card.active { background: ${RED_GRADIENT}; border-color: transparent; color: #fff; box-shadow: 0 12px 24px -10px rgba(255,75,43,.75); }
+        .sv-name { font-size: 14px; font-weight: 700; line-height: 1.3; min-height: 36px; color: #1a1a1a; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+        .sv-card.active .sv-name { color: #fff; }
+        .sv-meta { margin-top: 10px; display: flex; align-items: baseline; gap: 6px; font-size: 12px; color: #8c8c8c; white-space: nowrap; }
+        .sv-card.active .sv-meta { color: rgba(255,255,255,.88); }
+        .sv-count { font-size: 24px; font-weight: 800; line-height: 1; color: ${RED}; }
+        .sv-card.active .sv-count { color: #fff; }
+        .sv-sep { opacity: .6; }
+        .sv-caption { margin-top: 4px; font-size: 12px; color: #8c8c8c; }
+        .sv-card.active .sv-caption { color: rgba(255,255,255,.85); }
+        .sv-bar { height: 4px; border-radius: 4px; margin-top: 10px; background: #f3f3f3; overflow: hidden; }
+        .sv-bar i { display: block; height: 100%; border-radius: 4px; background: ${RED}; transition: width .4s; }
+        .sv-card.active .sv-bar { background: rgba(255,255,255,.3); }
+        .sv-card.active .sv-bar i { background: #fff; }
       `}</style>
 
       <div
@@ -1098,13 +1409,12 @@ useEffect(() => {
         >
           <div>
             <Title level={2} style={{ margin: 0, color: "#1a1a1a" }}>
-              <BarChartOutlined
-                style={{ color: RED, marginRight: 12 }}
-              />
+              <BarChartOutlined style={{ color: RED, marginRight: 12 }} />
               {t[lang].title}
             </Title>
             <Text type="secondary">
-              Всего {results.length} сессий
+              {activeGroup ? `${activeGroup.name} · ` : ""}
+              {t[lang].totalSessions}: {visibleResults.length}
             </Text>
           </div>
 
@@ -1114,21 +1424,38 @@ useEffect(() => {
               onClick={exportToExcel}
               style={{
                 color: "#fff",
-                background: "#217346",
-                borderColor: "#217346",
+                background: EXCEL_GREEN,
+                borderColor: EXCEL_GREEN,
                 fontWeight: 500,
                 borderRadius: 20,
               }}
-              disabled={results.length === 0}
+              disabled={visibleResults.length === 0}
             >
               {t[lang].exportExcel}
             </Button>
           </Space>
         </motion.div>
 
-        {/* Статистика — 4 карточки */}
+        {/* Разделение по опросам */}
+        {surveyGroups.length > 0 && (
+          <SurveyPicker
+            groups={surveyGroups}
+            totalAll={results.length}
+            selected={activeSurvey}
+            onSelect={setSelectedSurvey}
+            labels={{
+              all: t[lang].allSurveys,
+              sessions: t[lang].sessionsWord,
+              done: t[lang].doneWord,
+              surveysCount: t[lang].surveysCount,
+              surveys: t[lang].surveysLabel,
+            }}
+          />
+        )}
+
+        {/* Статистика — 4 карточки (по выбранному опросу) */}
         <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
-          <Col xs={24} sm={12} md={6}>
+          {/* <Col xs={24} sm={12} md={6}>
             <motion.div
               initial={{ opacity: 0, scale: 0.9 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -1143,14 +1470,14 @@ useEffect(() => {
               >
                 <Statistic
                   title={t[lang].totalSessions}
-                  value={results.length}
+                  value={totalSessions}
                   prefix={<FileTextOutlined style={{ color: RED }} />}
                   valueStyle={{ color: RED, fontWeight: 700 }}
                 />
               </Card>
             </motion.div>
-          </Col>
-          <Col xs={24} sm={12} md={6}>
+          </Col> */}
+          {/* <Col xs={24} sm={12} md={6}>
             <motion.div
               initial={{ opacity: 0, scale: 0.9 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -1171,8 +1498,8 @@ useEffect(() => {
                 />
               </Card>
             </motion.div>
-          </Col>
-          <Col xs={24} sm={12} md={6}>
+          </Col> */}
+          {/* <Col xs={24} sm={12} md={6}>
             <motion.div
               initial={{ opacity: 0, scale: 0.9 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -1193,14 +1520,15 @@ useEffect(() => {
                 />
               </Card>
             </motion.div>
-          </Col>
-          <Col xs={24} sm={12} md={6}>
+          </Col> */}
+          <Col span={24}>
             <motion.div
               initial={{ opacity: 0, scale: 0.9 }}
               animate={{ opacity: 1, scale: 1 }}
               transition={{ duration: 0.3, delay: 0.15 }}
             >
               <Card
+                styles={{ body: { textAlign: "center" } }}
                 style={{
                   borderRadius: 16,
                   border: "none",
@@ -1227,26 +1555,32 @@ useEffect(() => {
             boxShadow: "0 4px 12px rgba(0,0,0,0.06)",
           }}
         >
-          {results.length === 0 ? (
+          {!loading && visibleResults.length === 0 ? (
             <Empty
-              description={t[lang].noResults}
+              description={
+                results.length === 0
+                  ? t[lang].noResults
+                  : t[lang].noResultsSurvey
+              }
               image={Empty.PRESENTED_IMAGE_SIMPLE}
               style={{ padding: 40 }}
             />
           ) : (
             <Table
-              dataSource={results}
+              dataSource={visibleResults}
               columns={columns}
               rowKey={(record, index) =>
                 record.sessionId ??
                 `${record.surveyId}-${record.employeeId}-${index}`
               }
               pagination={{
-                pageSize: 10,
+                current: page,
+                pageSize: PAGE_SIZE,
+                onChange: (p) => setPage(p),
                 className: "red-pagination",
                 showSizeChanger: false,
               }}
-              scroll={{ x: 1300 }}
+              scroll={{ x: "max-content" }}
               loading={loading}
             />
           )}
@@ -1261,6 +1595,7 @@ useEffect(() => {
             setSelectedResult(null);
           }}
           lang={lang}
+          onExport={exportRowToExcel}
         />
       </div>
     </div>

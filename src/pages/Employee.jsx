@@ -3,9 +3,38 @@ import { useEmployeeStore } from "../store/useEmployee";
 import { useDepartmentStore } from "../store/useDepartment";
 import { usePositionStore } from "../store/usePosition";
 import { useSubDepartmentStore } from "../store/useSubdepartment";
-import { Table, Button, Modal, Input, Space, message, Select, Typography, Descriptions, Tag, Pagination } from "antd";
-import { EditOutlined, DeleteOutlined, UserOutlined, MailOutlined, PhoneOutlined, HomeOutlined } from "@ant-design/icons";
+import { useAccountStore } from "../store/useAccount";
+import {
+    Table, Button, Modal, Input, Space, message, Select,
+    Typography, Descriptions, Tag, Pagination, Tooltip,
+} from "antd";
+import {
+    EditOutlined, DeleteOutlined, UserOutlined, MailOutlined,
+    PhoneOutlined, UserAddOutlined, LockOutlined,
+} from "@ant-design/icons";
+
 const { Title } = Typography;
+
+const emptyAccountForm = {
+    firstName: "",
+    lastName: "",
+    email: "",
+    userName: "",
+    phoneNumber: "",
+    password: "",
+    confirmPassword: "",
+};
+
+const emptyEmployeeForm = {
+    firstName: "",
+    lastName: "",
+    email: "",
+    phone: "",
+    address: "",
+    departmentId: null,
+    subDepartmentId: null,
+    positionId: null,
+};
 
 export const Employee = () => {
     const {
@@ -14,47 +43,54 @@ export const Employee = () => {
         addEmployee,
         editEmployee,
         removeEmployee,
-        loading
+        loading,
     } = useEmployeeStore();
 
     const { departments = [], fetchDepartments } = useDepartmentStore();
     const { subdepartments = [], fetchSubDepartments } = useSubDepartmentStore();
     const { positions = [], fetchPositions } = usePositionStore();
+    const { users = [], fetchUsers, registerUser } = useAccountStore();
+
     const [editOpen, setEditOpen] = useState(false);
     const [viewOpen, setViewOpen] = useState(false);
+    const [accountOpen, setAccountOpen] = useState(false);
+    const [accountLoading, setAccountLoading] = useState(false);
     const [editing, setEditing] = useState(null);
     const [viewingEmployee, setViewingEmployee] = useState(null);
 
-    // ⭐ Локальное состояние пагинации
     const [localPage, setLocalPage] = useState(1);
     const [localPageSize, setLocalPageSize] = useState(10);
 
-    const [form, setForm] = useState({
-        firstName: "",
-        lastName: "",
-        email: "",
-        phone: "",
-        address: "",
-        departmentId: null,
-        subDepartmentId: null,
-        positionId: null,
-    });
+    const [form, setForm] = useState(emptyEmployeeForm);
+    const [accountForm, setAccountForm] = useState(emptyAccountForm);
 
     useEffect(() => {
         fetchEmployee(1, 1000);
         fetchDepartments(1, 1000);
         fetchSubDepartments(1, 1000);
         fetchPositions(1, 1000);
+        fetchUsers(1, 1000);
     }, []);
 
-    // ⭐ Режем локально
     const paginatedEmployees = useMemo(() => {
         const list = Array.isArray(employees) ? employees : [];
         const start = (localPage - 1) * localPageSize;
         return list.slice(start, start + localPageSize);
     }, [employees, localPage, localPageSize]);
 
-    // Обработчик смены страницы
+    // Email-ы, у которых уже есть аккаунт
+    const registeredEmails = useMemo(() => {
+        const list = Array.isArray(users) ? users : [];
+        return new Set(
+            list
+                .map((u) => (u?.email || "").trim().toLowerCase())
+                .filter(Boolean)
+        );
+    }, [users]);
+
+    const hasAccount = (record) =>
+        registeredEmails.has((record?.email || "").trim().toLowerCase());
+
     const handlePageChange = (page, pageSize) => {
         if (pageSize !== localPageSize) {
             setLocalPageSize(pageSize);
@@ -64,7 +100,6 @@ export const Employee = () => {
         }
     };
 
-    // Открыть для редактирования
     const handleEdit = (e, record = null) => {
         e.stopPropagation();
         setEditing(record);
@@ -81,29 +116,17 @@ export const Employee = () => {
         setEditOpen(true);
     };
 
-    // Открыть для просмотра
     const handleView = (record) => {
         setViewingEmployee(record);
         setViewOpen(true);
     };
 
-    // Открыть для добавления
     const handleAdd = () => {
         setEditing(null);
-        setForm({
-            firstName: "",
-            lastName: "",
-            email: "",
-            phone: "",
-            address: "",
-            departmentId: null,
-            subDepartmentId: null,
-            positionId: null,
-        });
+        setForm(emptyEmployeeForm);
         setEditOpen(true);
     };
 
-    // Удалить
     const handleDelete = async (e, id) => {
         e.stopPropagation();
         try {
@@ -135,7 +158,64 @@ export const Employee = () => {
         setEditing(null);
     };
 
-    // Получаем массивы данных
+    // Открыть окно создания аккаунта
+    const handleOpenAccount = (e, record) => {
+        e.stopPropagation();
+        setAccountForm({
+            ...emptyAccountForm,
+            firstName: record?.firstName || "",
+            lastName: record?.lastName || "",
+            email: record?.email || "",
+            phoneNumber: record?.phone || "",
+            userName: (record?.email || "").split("@")[0],
+        });
+        setAccountOpen(true);
+    };
+
+    // Отправить регистрацию
+    const handleRegister = async () => {
+        const { userName, email, password, confirmPassword } = accountForm;
+
+        if (!userName || !email || !password) {
+            message.warning("Заполните все обязательные поля");
+            return;
+        }
+        if (password !== confirmPassword) {
+            message.error("Пароли не совпадают");
+            return;
+        }
+
+        setAccountLoading(true);
+        try {
+            // Пробуем пустую строку вместо null (сервер может отклонять null)
+            await registerUser({ ...accountForm, roleId: "" });
+            message.success("Аккаунт создан");
+            setAccountOpen(false);
+            setAccountForm(emptyAccountForm);
+        } catch (err) {
+            const data = err?.response?.data;
+            console.log("REGISTER ERROR:", JSON.stringify(data, null, 2));
+
+            // Показываем конкретные поля, которые не прошли валидацию
+            const fieldErrors = data?.errors
+                ? Object.entries(data.errors)
+                    .map(([field, msgs]) =>
+                        `${field}: ${Array.isArray(msgs) ? msgs.join(", ") : msgs}`
+                    )
+                    .join(" | ")
+                : null;
+
+            message.error(
+                fieldErrors ||
+                data?.message ||
+                data?.title ||
+                "Ошибка при создании аккаунта"
+            );
+        } finally {
+            setAccountLoading(false);
+        }
+    };
+
     const departmentsArray = Array.isArray(departments) ? departments : (departments?.data || []);
     const subdepartmentsArray = Array.isArray(subdepartments) ? subdepartments : (subdepartments?.data || []);
     const positionsArray = Array.isArray(positions) ? positions : (positions?.data || []);
@@ -178,8 +258,21 @@ export const Employee = () => {
         {
             title: "Действие",
             key: "action",
+            width: 330,
             render: (_, record) => (
                 <Space>
+                    {/* Слот фиксированной ширины: иконка или пустое место */}
+                    <div style={{ width: 32, height: 32 }}>
+                        {!hasAccount(record) && (
+                            <Tooltip title="Создать аккаунт">
+                                <Button
+                                    icon={<UserAddOutlined />}
+                                    onClick={(e) => handleOpenAccount(e, record)}
+                                    size="middle"
+                                />
+                            </Tooltip>
+                        )}
+                    </div>
                     <Button
                         icon={<EditOutlined />}
                         onClick={(e) => handleEdit(e, record)}
@@ -224,20 +317,19 @@ export const Employee = () => {
                 scroll={{ x: 1300 }}
             />
 
-            {/* ⭐ Пагинация — работает локально */}
-            <div style={{ marginTop: 16, textAlign: "right", display: 'flex', justifyContent: 'end' }}>
+            <div style={{ marginTop: 16, textAlign: "right", display: "flex", justifyContent: "end" }}>
                 <Pagination
                     current={localPage}
                     pageSize={localPageSize}
                     total={employees.length}
                     onChange={handlePageChange}
-                    showSizeChanger = {false}
+                    showSizeChanger={false}
                     showTotal={(total) => `Всего ${total} записей`}
                     pageSizeOptions={[5, 10, 20, 50]}
                 />
             </div>
 
-            {/* Модальное окно для просмотра */}
+            {/* Просмотр */}
             <Modal
                 title="Информация о сотруднике"
                 open={viewOpen}
@@ -245,7 +337,7 @@ export const Employee = () => {
                 footer={[
                     <Button key="close" onClick={() => setViewOpen(false)}>
                         Закрыть
-                    </Button>
+                    </Button>,
                 ]}
                 width={600}
             >
@@ -276,6 +368,7 @@ export const Employee = () => {
                 )}
             </Modal>
 
+            {/* Добавление / редактирование */}
             <Modal
                 title={editing ? "Редактировать сотрудника" : "Добавить сотрудника"}
                 open={editOpen}
@@ -320,17 +413,10 @@ export const Employee = () => {
                         placeholder="Управление"
                         value={form.departmentId}
                         onChange={(value) =>
-                            setForm({
-                                ...form,
-                                departmentId: value,
-                                subDepartmentId: null,
-                            })
+                            setForm({ ...form, departmentId: value, subDepartmentId: null })
                         }
                         style={{ width: "100%" }}
-                        options={departmentsArray.map((d) => ({
-                            label: d.name,
-                            value: d.id,
-                        }))}
+                        options={departmentsArray.map((d) => ({ label: d.name, value: d.id }))}
                         allowClear
                     />
                     <Select
@@ -338,10 +424,7 @@ export const Employee = () => {
                         value={form.subDepartmentId}
                         onChange={(value) => setForm({ ...form, subDepartmentId: value })}
                         style={{ width: "100%" }}
-                        options={subdepartmentsArray.map((s) => ({
-                            label: s.name,
-                            value: s.id,
-                        }))}
+                        options={subdepartmentsArray.map((s) => ({ label: s.name, value: s.id }))}
                         allowClear
                     />
                     <Select
@@ -349,11 +432,75 @@ export const Employee = () => {
                         value={form.positionId}
                         onChange={(value) => setForm({ ...form, positionId: value })}
                         style={{ width: "100%" }}
-                        options={positionsArray.map((p) => ({
-                            label: p.title,
-                            value: p.id,
-                        }))}
+                        options={positionsArray.map((p) => ({ label: p.title, value: p.id }))}
                         allowClear
+                    />
+                </Space>
+            </Modal>
+
+            {/* Создание аккаунта (без поля Role ID) */}
+            <Modal
+                title="Создать аккаунт"
+                open={accountOpen}
+                onCancel={() => setAccountOpen(false)}
+                width={500}
+                footer={[
+                    <Button
+                        key="ok"
+                        danger
+                        type="primary"
+                        loading={accountLoading}
+                        onClick={handleRegister}
+                    >
+                        Создать
+                    </Button>,
+                    <Button key="cancel" danger onClick={() => setAccountOpen(false)}>
+                        Отменить
+                    </Button>,
+                ]}
+            >
+                <Space direction="vertical" style={{ width: "100%" }} size="middle">
+                    <Input
+                        placeholder="Имя"
+                        value={accountForm.firstName}
+                        onChange={(e) => setAccountForm({ ...accountForm, firstName: e.target.value })}
+                        prefix={<UserOutlined />}
+                    />
+                    <Input
+                        placeholder="Фамилия"
+                        value={accountForm.lastName}
+                        onChange={(e) => setAccountForm({ ...accountForm, lastName: e.target.value })}
+                        prefix={<UserOutlined />}
+                    />
+                    <Input
+                        placeholder="Email"
+                        value={accountForm.email}
+                        onChange={(e) => setAccountForm({ ...accountForm, email: e.target.value })}
+                        prefix={<MailOutlined />}
+                    />
+                    <Input
+                        placeholder="Логин (userName)"
+                        value={accountForm.userName}
+                        onChange={(e) => setAccountForm({ ...accountForm, userName: e.target.value })}
+                        prefix={<UserOutlined />}
+                    />
+                    <Input
+                        placeholder="Телефон"
+                        value={accountForm.phoneNumber}
+                        onChange={(e) => setAccountForm({ ...accountForm, phoneNumber: e.target.value })}
+                        prefix={<PhoneOutlined />}
+                    />
+                    <Input.Password
+                        placeholder="Пароль"
+                        value={accountForm.password}
+                        onChange={(e) => setAccountForm({ ...accountForm, password: e.target.value })}
+                        prefix={<LockOutlined />}
+                    />
+                    <Input.Password
+                        placeholder="Подтвердите пароль"
+                        value={accountForm.confirmPassword}
+                        onChange={(e) => setAccountForm({ ...accountForm, confirmPassword: e.target.value })}
+                        prefix={<LockOutlined />}
                     />
                 </Space>
             </Modal>
