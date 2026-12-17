@@ -1,0 +1,16 @@
+services:
+  frontend:
+    build:
+      context: .
+      args:
+        VITE_API: ${VITE_API}
+        VITE_CHAT_API: ${VITE_CHAT_API}
+        VITE_API_ARTICLES: ${VITE_API_ARTICLES}
+    ports:
+      - "9632:80"
+    networks:
+      - app-network
+
+networks:
+  app-network:
+    driver: bridge

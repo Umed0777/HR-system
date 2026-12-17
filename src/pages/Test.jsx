@@ -751,7 +751,7 @@ export const TestManager = ({ onStartTest }) => {
           fetchTests(1, 1000, lang),
           fetchEmployee(1, 1000),
           fetchQuestions(1, 1000, null, lang),
-          fetchSubDepartments(),
+          fetchSubDepartments(1, 1000),
           fetchTestAssignments(1, 1000),
         ]);
         setDataLoaded(true);

@@ -10,7 +10,7 @@ import {
 } from "antd";
 import {
     EditOutlined, DeleteOutlined, UserOutlined, MailOutlined,
-    PhoneOutlined, UserAddOutlined, LockOutlined,
+    PhoneOutlined, UserAddOutlined, LockOutlined, SearchOutlined,
 } from "@ant-design/icons";
 
 const { Title } = Typography;
@@ -36,6 +36,11 @@ const emptyEmployeeForm = {
     positionId: null,
 };
 
+// Для поиска: без учёта регистра и таджикских букв (ҳ = х, қ = к и т.д.)
+const letterMap = { ғ: "г", ӣ: "и", қ: "к", ӯ: "у", ҳ: "х", ҷ: "ч", ё: "е" };
+const normalize = (value) =>
+    (value || "").toLowerCase().replace(/[ғӣқӯҳҷё]/g, (c) => letterMap[c]);
+
 export const Employee = () => {
     const {
         employees = [],
@@ -58,6 +63,7 @@ export const Employee = () => {
     const [editing, setEditing] = useState(null);
     const [viewingEmployee, setViewingEmployee] = useState(null);
 
+    const [search, setSearch] = useState("");
     const [localPage, setLocalPage] = useState(1);
     const [localPageSize, setLocalPageSize] = useState(10);
 
@@ -72,11 +78,28 @@ export const Employee = () => {
         fetchUsers(1, 1000);
     }, []);
 
-    const paginatedEmployees = useMemo(() => {
+    // Поиск по фамилии и имени, порядок слов любой
+    const filteredEmployees = useMemo(() => {
         const list = Array.isArray(employees) ? employees : [];
+        const words = normalize(search).split(/\s+/).filter(Boolean);
+        if (!words.length) return list;
+
+        return list.filter((e) => {
+            const fullName = normalize(`${e.lastName || ""} ${e.firstName || ""}`);
+            return words.every((word) => fullName.includes(word));
+        });
+    }, [employees, search]);
+
+    const paginatedEmployees = useMemo(() => {
         const start = (localPage - 1) * localPageSize;
-        return list.slice(start, start + localPageSize);
-    }, [employees, localPage, localPageSize]);
+        return filteredEmployees.slice(start, start + localPageSize);
+    }, [filteredEmployees, localPage, localPageSize]);
+
+    // Если после удаления страница опустела, переходим на последнюю
+    useEffect(() => {
+        const lastPage = Math.max(1, Math.ceil(filteredEmployees.length / localPageSize));
+        if (localPage > lastPage) setLocalPage(lastPage);
+    }, [filteredEmployees.length, localPage, localPageSize]);
 
     // Email-ы, у которых уже есть аккаунт
     const registeredEmails = useMemo(() => {
@@ -98,6 +121,11 @@ export const Employee = () => {
         } else {
             setLocalPage(page);
         }
+    };
+
+    const handleSearch = (e) => {
+        setSearch(e.target.value);
+        setLocalPage(1);
     };
 
     const handleEdit = (e, record = null) => {
@@ -236,8 +264,14 @@ export const Employee = () => {
     };
 
     const columns = [
-        { title: "Имя", dataIndex: "firstName", key: "firstName" },
+        {
+            title: "№",
+            key: "number",
+            width: 60,
+            render: (_, __, index) => (localPage - 1) * localPageSize + index + 1,
+        },
         { title: "Фамилия", dataIndex: "lastName", key: "lastName" },
+        { title: "Имя", dataIndex: "firstName", key: "firstName" },
         { title: "Email", dataIndex: "email", key: "email" },
         { title: "Телефон", dataIndex: "phone", key: "phone" },
         {
@@ -297,11 +331,30 @@ export const Employee = () => {
 
     return (
         <div style={{ padding: 20 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 20 }}>
+            <div
+                style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: 12,
+                    marginBottom: 20,
+                }}
+            >
                 <Title level={3} style={{ margin: 0 }}>Сотрудники</Title>
-                <Button type="primary" danger onClick={handleAdd}>
-                    Добавить сотрудника
-                </Button>
+                <Space wrap>
+                    <Input
+                        placeholder="Поиск по фамилии и имени"
+                        prefix={<SearchOutlined style={{ color: "#ff4d4f" }} />}
+                        value={search}
+                        onChange={handleSearch}
+                        allowClear
+                        style={{ width: 280, borderColor: "#ff4d4f" }}
+                    />
+                    <Button type="primary" danger onClick={handleAdd}>
+                        Добавить сотрудника
+                    </Button>
+                </Space>
             </div>
 
             <Table
@@ -321,11 +374,10 @@ export const Employee = () => {
                 <Pagination
                     current={localPage}
                     pageSize={localPageSize}
-                    total={employees.length}
+                    total={filteredEmployees.length}
                     onChange={handlePageChange}
                     showSizeChanger={false}
                     showTotal={(total) => `Всего ${total} записей`}
-                    pageSizeOptions={[5, 10, 20, 50]}
                 />
             </div>
 
@@ -343,11 +395,11 @@ export const Employee = () => {
             >
                 {viewingEmployee && (
                     <Descriptions bordered column={1} size="middle">
-                        <Descriptions.Item label="Имя">
-                            {viewingEmployee.firstName || "-"}
-                        </Descriptions.Item>
                         <Descriptions.Item label="Фамилия">
                             {viewingEmployee.lastName || "-"}
+                        </Descriptions.Item>
+                        <Descriptions.Item label="Имя">
+                            {viewingEmployee.firstName || "-"}
                         </Descriptions.Item>
                         <Descriptions.Item label="Email">
                             <a href={`mailto:${viewingEmployee.email}`}>{viewingEmployee.email || "-"}</a>
@@ -385,15 +437,15 @@ export const Employee = () => {
             >
                 <Space direction="vertical" style={{ width: "100%" }} size="middle">
                     <Input
-                        placeholder="Имя"
-                        value={form.firstName}
-                        onChange={(e) => setForm({ ...form, firstName: e.target.value })}
-                        prefix={<UserOutlined />}
-                    />
-                    <Input
                         placeholder="Фамилия"
                         value={form.lastName}
                         onChange={(e) => setForm({ ...form, lastName: e.target.value })}
+                        prefix={<UserOutlined />}
+                    />
+                    <Input
+                        placeholder="Имя"
+                        value={form.firstName}
+                        onChange={(e) => setForm({ ...form, firstName: e.target.value })}
                         prefix={<UserOutlined />}
                     />
                     <Input
@@ -461,15 +513,15 @@ export const Employee = () => {
             >
                 <Space direction="vertical" style={{ width: "100%" }} size="middle">
                     <Input
-                        placeholder="Имя"
-                        value={accountForm.firstName}
-                        onChange={(e) => setAccountForm({ ...accountForm, firstName: e.target.value })}
-                        prefix={<UserOutlined />}
-                    />
-                    <Input
                         placeholder="Фамилия"
                         value={accountForm.lastName}
                         onChange={(e) => setAccountForm({ ...accountForm, lastName: e.target.value })}
+                        prefix={<UserOutlined />}
+                    />
+                    <Input
+                        placeholder="Имя"
+                        value={accountForm.firstName}
+                        onChange={(e) => setAccountForm({ ...accountForm, firstName: e.target.value })}
                         prefix={<UserOutlined />}
                     />
                     <Input
